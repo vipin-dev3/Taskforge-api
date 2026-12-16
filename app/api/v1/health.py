@@ -1,0 +1,70 @@
+"""Health and readiness probe endpoints."""
+
+from typing import Literal
+
+from fastapi import APIRouter, Depends, status
+from pydantic import BaseModel
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import Settings, get_settings
+from app.core.exceptions import ServiceUnavailableError
+from app.db.session import get_db
+
+router = APIRouter(tags=["Health"])
+
+
+class HealthResponse(BaseModel):
+    """Liveness response schema."""
+
+    status: Literal["ok"]
+    service: str
+    version: str
+    environment: str
+
+
+class ReadinessResponse(BaseModel):
+    """Readiness response schema detailing dependency checks."""
+
+    status: Literal["ready"]
+    checks: dict[str, str]
+
+
+@router.get(
+    "/health",
+    response_model=HealthResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Liveness check",
+    description="Returns service liveness metadata without hitting external dependencies.",
+)
+async def health_check(
+    settings: Settings = Depends(get_settings),
+) -> HealthResponse:
+    """Return basic service liveness status."""
+    return HealthResponse(
+        status="ok",
+        service=settings.APP_NAME,
+        version=settings.APP_VERSION,
+        environment=settings.ENVIRONMENT,
+    )
+
+
+@router.get(
+    "/ready",
+    response_model=ReadinessResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Readiness check",
+    description="Verifies connectivity to PostgreSQL (and Redis in later phases).",
+)
+async def readiness_check(
+    db: AsyncSession = Depends(get_db),
+) -> ReadinessResponse:
+    """Verify backing database connectivity before serving traffic."""
+    try:
+        await db.execute(text("SELECT 1"))
+    except Exception as exc:
+        raise ServiceUnavailableError(
+            "Database readiness check failed",
+            details={"database": str(exc)},
+        ) from exc
+    return ReadinessResponse(status="ready", checks={"database": "ok"})
