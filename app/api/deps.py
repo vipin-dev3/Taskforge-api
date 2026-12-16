@@ -19,6 +19,8 @@ from app.repositories.user_repository import UserRepository
 from app.services.auth_service import AuthService
 from app.services.email_dispatcher import EmailDispatcher, LoggingEmailDispatcher
 from app.services.organization_service import OrganizationService
+from app.services.project_service import ProjectService
+from app.services.task_service import TaskService
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -74,6 +76,16 @@ def get_organization_service(
 ) -> OrganizationService:
     """Provide OrganizationService wired with DB session, settings, and email dispatcher."""
     return OrganizationService(session=db, settings=settings, email_dispatcher=email_dispatcher)
+
+
+def get_project_service(db: AsyncSession = Depends(get_db)) -> ProjectService:
+    """Provide ProjectService wired with DB session."""
+    return ProjectService(session=db)
+
+
+def get_task_service(db: AsyncSession = Depends(get_db)) -> TaskService:
+    """Provide TaskService wired with DB session."""
+    return TaskService(session=db)
 
 
 async def get_current_membership(

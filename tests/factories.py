@@ -7,8 +7,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.core.security import create_access_token, hash_password
-from app.models.enums import Role
+from app.models.enums import Role, TaskPriority, TaskStatus
 from app.models.organization import Membership, Organization
+from app.models.project import Project
+from app.models.task import Task
 from app.models.user import User
 
 
@@ -155,3 +157,51 @@ def auth_headers(user: User, settings: Settings) -> dict[str, str]:
     """Generate Authorization Bearer headers for a user."""
     token = create_access_token(user.id, settings)
     return {"Authorization": f"Bearer {token}"}
+
+
+async def create_project(
+    session: AsyncSession,
+    *,
+    org: Organization,
+    created_by: User,
+    name: str = "Core Project",
+    description: str | None = "Project description",
+) -> Project:
+    """Persist and return a Project fixture."""
+    project = Project(
+        organization_id=org.id,
+        name=name,
+        description=description,
+        created_by=created_by.id,
+    )
+    session.add(project)
+    await session.commit()
+    await session.refresh(project)
+    return project
+
+
+async def create_task(
+    session: AsyncSession,
+    *,
+    org: Organization,
+    project: Project,
+    created_by: User,
+    title: str = "Sample Task",
+    priority: TaskPriority = TaskPriority.MEDIUM,
+    status: TaskStatus = TaskStatus.TODO,
+    assignee: User | None = None,
+) -> Task:
+    """Persist and return a Task fixture."""
+    task = Task(
+        organization_id=org.id,
+        project_id=project.id,
+        title=title,
+        priority=priority,
+        status=status,
+        assignee_id=assignee.id if assignee else None,
+        created_by=created_by.id,
+    )
+    session.add(task)
+    await session.commit()
+    await session.refresh(task)
+    return task
