@@ -1,19 +1,24 @@
 """FastAPI reusable dependencies for authentication, services, and authorization."""
 
 import uuid
+from collections.abc import Awaitable, Callable
 
 from fastapi import Depends
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
-from app.core.exceptions import ForbiddenError, UnauthorizedError
+from app.core.exceptions import ForbiddenError, NotFoundError, UnauthorizedError
 from app.core.security import decode_access_token
 from app.db.session import get_db
+from app.models.enums import ROLE_HIERARCHY, Role
+from app.models.organization import Membership
 from app.models.user import User
+from app.repositories.organization_repository import MembershipRepository, OrganizationRepository
 from app.repositories.user_repository import UserRepository
 from app.services.auth_service import AuthService
 from app.services.email_dispatcher import EmailDispatcher, LoggingEmailDispatcher
+from app.services.organization_service import OrganizationService
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -60,3 +65,47 @@ async def get_current_verified_user(
     if not current_user.is_verified:
         raise ForbiddenError("Email address must be verified", code="email_not_verified")
     return current_user
+
+
+def get_organization_service(
+    db: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+    email_dispatcher: EmailDispatcher = Depends(get_email_dispatcher),
+) -> OrganizationService:
+    """Provide OrganizationService wired with DB session, settings, and email dispatcher."""
+    return OrganizationService(session=db, settings=settings, email_dispatcher=email_dispatcher)
+
+
+async def get_current_membership(
+    org_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Membership:
+    """Verify organization exists and caller is a member; return Membership."""
+    org = await OrganizationRepository(db).get_by_id(org_id)
+    if org is None:
+        raise NotFoundError("Organization not found", code="organization_not_found")
+    membership = await MembershipRepository(db).get_membership(org_id, current_user.id)
+    if membership is None:
+        raise ForbiddenError(
+            "You do not have access to this organization",
+            code="not_organization_member",
+        )
+    return membership
+
+
+def require_role(min_role: Role | str) -> Callable[..., Awaitable[Membership]]:
+    """FastAPI dependency factory enforcing minimum RBAC role in an organization."""
+    required = Role(min_role)
+
+    async def _role_guard(
+        membership: Membership = Depends(get_current_membership),
+    ) -> Membership:
+        if ROLE_HIERARCHY[membership.role] < ROLE_HIERARCHY[required]:
+            raise ForbiddenError(
+                f"Requires at least '{required.value}' role",
+                code="insufficient_permissions",
+            )
+        return membership
+
+    return _role_guard

@@ -1,10 +1,14 @@
 """Test factories and fake adapters for unit and integration tests."""
 
+import uuid
 from dataclasses import dataclass, field
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.security import hash_password
+from app.core.config import Settings
+from app.core.security import create_access_token, hash_password
+from app.models.enums import Role
+from app.models.organization import Membership, Organization
 from app.models.user import User
 
 
@@ -111,3 +115,43 @@ async def create_user(
     await session.commit()
     await session.refresh(user)
     return user
+
+
+async def create_organization(
+    session: AsyncSession,
+    *,
+    owner: User,
+    name: str = "Acme Org",
+    slug: str | None = None,
+) -> Organization:
+    """Persist and return an Organization with owner membership."""
+    resolved_slug = slug or f"org-{uuid.uuid4().hex[:8]}"
+    org = Organization(name=name, slug=resolved_slug, created_by=owner.id)
+    session.add(org)
+    await session.flush()
+    membership = Membership(organization_id=org.id, user_id=owner.id, role=Role.OWNER)
+    session.add(membership)
+    await session.commit()
+    await session.refresh(org)
+    return org
+
+
+async def add_membership(
+    session: AsyncSession,
+    *,
+    org: Organization,
+    user: User,
+    role: Role = Role.MEMBER,
+) -> Membership:
+    """Attach an existing user to an organization with the given role."""
+    membership = Membership(organization_id=org.id, user_id=user.id, role=role)
+    session.add(membership)
+    await session.commit()
+    await session.refresh(membership)
+    return membership
+
+
+def auth_headers(user: User, settings: Settings) -> dict[str, str]:
+    """Generate Authorization Bearer headers for a user."""
+    token = create_access_token(user.id, settings)
+    return {"Authorization": f"Bearer {token}"}
