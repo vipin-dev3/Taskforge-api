@@ -1,24 +1,46 @@
-FROM python:3.12-slim AS base
+# syntax=docker/dockerfile:1
+
+FROM python:3.12-slim AS builder
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1
 
-WORKDIR /app
+WORKDIR /build
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     libpq-dev \
-    curl \
     && rm -rf /var/lib/apt/lists/*
 
-COPY pyproject.toml ./
+RUN python -m venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
+
+COPY pyproject.toml README.md LICENSE ./
+COPY app ./app
 RUN pip install --upgrade pip && pip install ".[dev]"
 
-COPY . .
 
-RUN addgroup --system app && adduser --system --ingroup app app \
-    && chown -R app:app /app
+FROM python:3.12-slim AS runtime
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PATH="/opt/venv/bin:$PATH"
+
+WORKDIR /app
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libpq5 \
+    curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && addgroup --system app && adduser --system --ingroup app app
+
+COPY --from=builder /opt/venv /opt/venv
+COPY --chown=app:app alembic.ini ./
+COPY --chown=app:app alembic ./alembic
+COPY --chown=app:app app ./app
+COPY --chown=app:app tests ./tests
+COPY --chown=app:app pyproject.toml README.md LICENSE ./
 
 USER app
 
