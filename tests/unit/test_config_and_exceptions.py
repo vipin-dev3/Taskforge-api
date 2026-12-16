@@ -13,7 +13,7 @@ def test_settings_defaults() -> None:
     settings = Settings()
     assert settings.API_V1_PREFIX == "/api/v1"
     assert settings.ACCESS_TOKEN_EXPIRE_MINUTES == 15
-    assert get_settings().APP_NAME == "TeamTask SaaS API"
+    assert get_settings().APP_NAME == "TaskForge API"
 
 
 def test_role_hierarchy_ordering() -> None:

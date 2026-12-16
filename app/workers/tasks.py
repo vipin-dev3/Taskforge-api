@@ -60,7 +60,7 @@ def send_verification_email_task(to_email: str, full_name: str, token: str) -> N
     send_smtp_email(
         settings,
         to_email=to_email,
-        subject="Verify your TeamTask account",
+        subject="Verify your TaskForge account",
         body_text=(
             f"Hi {full_name},\n\n"
             f"Verify your email using token: {token}\n"
@@ -84,7 +84,7 @@ def send_password_reset_email_task(to_email: str, full_name: str, token: str) ->
     send_smtp_email(
         settings,
         to_email=to_email,
-        subject="Reset your TeamTask password",
+        subject="Reset your TaskForge password",
         body_text=(
             f"Hi {full_name},\n\n"
             f"Use this token to reset your password: {token}\n"
@@ -114,7 +114,7 @@ def send_invitation_email_task(
     send_smtp_email(
         settings,
         to_email=to_email,
-        subject=f"You are invited to join {organization_name} on TeamTask",
+        subject=f"You are invited to join {organization_name} on TaskForge",
         body_text=(
             f"{inviter_name} invited you to join {organization_name} as '{role}'.\n\n"
             f"Use this invitation token to accept: {token}\n"

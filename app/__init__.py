@@ -1,1 +1,1 @@
-"""TeamTask SaaS Backend application package."""
+"""TaskForge API multi-tenant SaaS backend package."""

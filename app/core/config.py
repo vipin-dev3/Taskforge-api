@@ -18,7 +18,7 @@ class Settings(BaseSettings):
     )
 
     # Application
-    APP_NAME: str = "TeamTask SaaS API"
+    APP_NAME: str = "TaskForge API"
     APP_VERSION: str = "0.1.0"
     ENVIRONMENT: Literal["development", "test", "staging", "production"] = "development"
     DEBUG: bool = False
@@ -28,9 +28,9 @@ class Settings(BaseSettings):
     APP_BASE_URL: str = "http://localhost:8000"
 
     # Database
-    DATABASE_URL: str = "postgresql+asyncpg://postgres:postgres@localhost:5432/teamtask"
-    DATABASE_URL_SYNC: str = "postgresql+psycopg://postgres:postgres@localhost:5432/teamtask"
-    TEST_DATABASE_URL: str = "postgresql+asyncpg://postgres:postgres@localhost:5432/teamtask_test"
+    DATABASE_URL: str = "postgresql+asyncpg://postgres:postgres@localhost:5432/taskforge"
+    DATABASE_URL_SYNC: str = "postgresql+psycopg://postgres:postgres@localhost:5432/taskforge"
+    TEST_DATABASE_URL: str = "postgresql+asyncpg://postgres:postgres@localhost:5432/taskforge_test"
     DB_POOL_SIZE: int = 10
     DB_MAX_OVERFLOW: int = 20
     DB_ECHO: bool = False
@@ -61,7 +61,7 @@ class Settings(BaseSettings):
     SMTP_USER: str = ""
     SMTP_PASSWORD: str = ""
     SMTP_USE_TLS: bool = False
-    EMAIL_FROM: str = "noreply@teamtask.local"
+    EMAIL_FROM: str = "noreply@taskforge.local"
 
 
 @lru_cache(maxsize=1)
