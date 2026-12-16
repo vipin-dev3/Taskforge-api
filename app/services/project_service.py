@@ -6,7 +6,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import BadRequestError, NotFoundError
 from app.core.security import utc_now
+from app.models.enums import ActivityAction
 from app.models.project import Project
+from app.repositories.activity_repository import ActivityRepository
 from app.repositories.project_repository import ProjectRepository
 from app.schemas.common import PaginatedResponse
 from app.schemas.project import ProjectCreate, ProjectResponse, ProjectUpdate
@@ -18,6 +20,7 @@ class ProjectService:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
         self.projects = ProjectRepository(session)
+        self.activities = ActivityRepository(session)
 
     async def create_project(
         self,
@@ -32,6 +35,13 @@ class ProjectService:
             name=payload.name,
             description=payload.description,
             created_by=actor_id,
+        )
+        await self.activities.create(
+            org_id=org_id,
+            project_id=project.id,
+            actor_id=actor_id,
+            action=ActivityAction.PROJECT_CREATED.value,
+            details={"name": project.name},
         )
         await self.session.commit()
         return project
@@ -71,6 +81,7 @@ class ProjectService:
         org_id: uuid.UUID,
         project_id: uuid.UUID,
         payload: ProjectUpdate,
+        actor_id: uuid.UUID | None = None,
     ) -> Project:
         """Update project name and/or description."""
         project = await self.get_project(org_id, project_id)
@@ -80,10 +91,23 @@ class ProjectService:
             description=payload.description,
             description_provided="description" in payload.model_fields_set,
         )
+        await self.activities.create(
+            org_id=org_id,
+            project_id=updated.id,
+            actor_id=actor_id,
+            action=ActivityAction.PROJECT_UPDATED.value,
+            details={"name": updated.name},
+        )
         await self.session.commit()
         return updated
 
-    async def archive_project(self, org_id: uuid.UUID, project_id: uuid.UUID) -> Project:
+    async def archive_project(
+        self,
+        org_id: uuid.UUID,
+        project_id: uuid.UUID,
+        *,
+        actor_id: uuid.UUID | None = None,
+    ) -> Project:
         """Archive an active project."""
         project = await self.get_project(org_id, project_id)
         if project.is_archived:
@@ -91,10 +115,23 @@ class ProjectService:
         archived = await self.projects.set_archived(
             project, archived=True, archived_at=utc_now()
         )
+        await self.activities.create(
+            org_id=org_id,
+            project_id=archived.id,
+            actor_id=actor_id,
+            action=ActivityAction.PROJECT_ARCHIVED.value,
+            details={"name": archived.name},
+        )
         await self.session.commit()
         return archived
 
-    async def restore_project(self, org_id: uuid.UUID, project_id: uuid.UUID) -> Project:
+    async def restore_project(
+        self,
+        org_id: uuid.UUID,
+        project_id: uuid.UUID,
+        *,
+        actor_id: uuid.UUID | None = None,
+    ) -> Project:
         """Restore an archived project."""
         project = await self.get_project(org_id, project_id)
         if not project.is_archived:
@@ -102,11 +139,31 @@ class ProjectService:
         restored = await self.projects.set_archived(
             project, archived=False, archived_at=None
         )
+        await self.activities.create(
+            org_id=org_id,
+            project_id=restored.id,
+            actor_id=actor_id,
+            action=ActivityAction.PROJECT_RESTORED.value,
+            details={"name": restored.name},
+        )
         await self.session.commit()
         return restored
 
-    async def delete_project(self, org_id: uuid.UUID, project_id: uuid.UUID) -> None:
+    async def delete_project(
+        self,
+        org_id: uuid.UUID,
+        project_id: uuid.UUID,
+        *,
+        actor_id: uuid.UUID | None = None,
+    ) -> None:
         """Soft-delete a project."""
         project = await self.get_project(org_id, project_id)
         await self.projects.soft_delete(project, utc_now())
+        await self.activities.create(
+            org_id=org_id,
+            project_id=project.id,
+            actor_id=actor_id,
+            action=ActivityAction.PROJECT_DELETED.value,
+            details={"name": project.name},
+        )
         await self.session.commit()

@@ -16,8 +16,10 @@ from app.models.organization import Membership
 from app.models.user import User
 from app.repositories.organization_repository import MembershipRepository, OrganizationRepository
 from app.repositories.user_repository import UserRepository
+from app.services.activity_service import ActivityService
 from app.services.auth_service import AuthService
-from app.services.email_dispatcher import EmailDispatcher, LoggingEmailDispatcher
+from app.services.email_dispatcher import CeleryEmailDispatcher, EmailDispatcher
+from app.services.notification_service import NotificationService
 from app.services.organization_service import OrganizationService
 from app.services.project_service import ProjectService
 from app.services.task_service import TaskService
@@ -26,8 +28,8 @@ bearer_scheme = HTTPBearer(auto_error=False)
 
 
 def get_email_dispatcher() -> EmailDispatcher:
-    """Provide the configured email dispatcher implementation."""
-    return LoggingEmailDispatcher()
+    """Provide the production Celery-backed email dispatcher."""
+    return CeleryEmailDispatcher()
 
 
 def get_auth_service(
@@ -83,9 +85,22 @@ def get_project_service(db: AsyncSession = Depends(get_db)) -> ProjectService:
     return ProjectService(session=db)
 
 
-def get_task_service(db: AsyncSession = Depends(get_db)) -> TaskService:
-    """Provide TaskService wired with DB session."""
-    return TaskService(session=db)
+def get_task_service(
+    db: AsyncSession = Depends(get_db),
+    email_dispatcher: EmailDispatcher = Depends(get_email_dispatcher),
+) -> TaskService:
+    """Provide TaskService wired with DB session and email dispatcher."""
+    return TaskService(session=db, email_dispatcher=email_dispatcher)
+
+
+def get_activity_service(db: AsyncSession = Depends(get_db)) -> ActivityService:
+    """Provide ActivityService wired with DB session."""
+    return ActivityService(session=db)
+
+
+def get_notification_service(db: AsyncSession = Depends(get_db)) -> NotificationService:
+    """Provide NotificationService wired with DB session."""
+    return NotificationService(session=db)
 
 
 async def get_current_membership(

@@ -83,13 +83,14 @@ async def update_project(
     org_id: uuid.UUID,
     project_id: uuid.UUID,
     payload: ProjectUpdate,
-    _membership: Membership = Depends(require_role(Role.ADMIN)),
+    membership: Membership = Depends(require_role(Role.ADMIN)),
     project_service: ProjectService = Depends(get_project_service),
 ) -> ProjectResponse:
     project = await project_service.update_project(
         org_id=org_id,
         project_id=project_id,
         payload=payload,
+        actor_id=membership.user_id,
     )
     return ProjectResponse.model_validate(project)
 
@@ -103,10 +104,12 @@ async def update_project(
 async def archive_project(
     org_id: uuid.UUID,
     project_id: uuid.UUID,
-    _membership: Membership = Depends(require_role(Role.ADMIN)),
+    membership: Membership = Depends(require_role(Role.ADMIN)),
     project_service: ProjectService = Depends(get_project_service),
 ) -> ProjectResponse:
-    project = await project_service.archive_project(org_id, project_id)
+    project = await project_service.archive_project(
+        org_id, project_id, actor_id=membership.user_id
+    )
     return ProjectResponse.model_validate(project)
 
 
@@ -119,10 +122,12 @@ async def archive_project(
 async def restore_project(
     org_id: uuid.UUID,
     project_id: uuid.UUID,
-    _membership: Membership = Depends(require_role(Role.ADMIN)),
+    membership: Membership = Depends(require_role(Role.ADMIN)),
     project_service: ProjectService = Depends(get_project_service),
 ) -> ProjectResponse:
-    project = await project_service.restore_project(org_id, project_id)
+    project = await project_service.restore_project(
+        org_id, project_id, actor_id=membership.user_id
+    )
     return ProjectResponse.model_validate(project)
 
 
@@ -134,8 +139,8 @@ async def restore_project(
 async def delete_project(
     org_id: uuid.UUID,
     project_id: uuid.UUID,
-    _membership: Membership = Depends(require_role(Role.ADMIN)),
+    membership: Membership = Depends(require_role(Role.ADMIN)),
     project_service: ProjectService = Depends(get_project_service),
 ) -> Response:
-    await project_service.delete_project(org_id, project_id)
+    await project_service.delete_project(org_id, project_id, actor_id=membership.user_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

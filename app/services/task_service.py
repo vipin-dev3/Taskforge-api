@@ -1,4 +1,4 @@
-"""Task and comment domain service with workflow and tenant-scoping rules."""
+"""Task and comment domain service with workflow, activity feed, and notifications."""
 
 import uuid
 
@@ -11,13 +11,25 @@ from app.core.exceptions import (
     ValidationAppError,
 )
 from app.core.security import utc_now
-from app.models.enums import ALLOWED_TASK_TRANSITIONS, ROLE_HIERARCHY, Role, TaskStatus
+from app.models.enums import (
+    ALLOWED_TASK_TRANSITIONS,
+    ROLE_HIERARCHY,
+    ActivityAction,
+    Role,
+    TaskStatus,
+)
 from app.models.organization import Membership
 from app.models.project import Project
 from app.models.task import Comment, Task
-from app.repositories.organization_repository import MembershipRepository
+from app.repositories.activity_repository import ActivityRepository
+from app.repositories.notification_repository import NotificationRepository
+from app.repositories.organization_repository import (
+    MembershipRepository,
+    OrganizationRepository,
+)
 from app.repositories.project_repository import ProjectRepository
 from app.repositories.task_repository import CommentRepository, TaskRepository
+from app.repositories.user_repository import UserRepository
 from app.schemas.common import PaginatedResponse
 from app.schemas.task import (
     CommentCreate,
@@ -26,17 +38,27 @@ from app.schemas.task import (
     TaskResponse,
     TaskUpdate,
 )
+from app.services.email_dispatcher import EmailDispatcher, LoggingEmailDispatcher
 
 
 class TaskService:
-    """Handles task CRUD, status workflow transitions, filtering, and comments."""
+    """Handles task CRUD, workflow transitions, activity logging, and notifications."""
 
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(
+        self,
+        session: AsyncSession,
+        email_dispatcher: EmailDispatcher | None = None,
+    ) -> None:
         self.session = session
         self.projects = ProjectRepository(session)
         self.tasks = TaskRepository(session)
         self.comments = CommentRepository(session)
         self.memberships = MembershipRepository(session)
+        self.orgs = OrganizationRepository(session)
+        self.users = UserRepository(session)
+        self.activities = ActivityRepository(session)
+        self.notifications = NotificationRepository(session)
+        self.email_dispatcher: EmailDispatcher = email_dispatcher or LoggingEmailDispatcher()
 
     async def _require_active_project(
         self, org_id: uuid.UUID, project_id: uuid.UUID, *, allow_archived: bool = False
@@ -74,6 +96,39 @@ class TaskService:
                 code="invalid_status_transition",
             )
 
+    async def _record_assignment_notification(
+        self,
+        *,
+        org_id: uuid.UUID,
+        project: Project,
+        task: Task,
+        assignee_id: uuid.UUID,
+        actor_id: uuid.UUID | None,
+    ) -> tuple[str, str, str] | None:
+        assignee = await self.users.get_by_id(assignee_id)
+        org = await self.orgs.get_by_id(org_id)
+        if assignee is None or org is None:
+            return None
+
+        await self.notifications.create(
+            org_id=org_id,
+            user_id=assignee.id,
+            notification_type="task.assigned",
+            title=f"Assigned to task: {task.title}",
+            message=f"You were assigned to '{task.title}' in project '{project.name}'.",
+            resource_type="task",
+            resource_id=task.id,
+        )
+        await self.activities.create(
+            org_id=org_id,
+            project_id=project.id,
+            task_id=task.id,
+            actor_id=actor_id,
+            action=ActivityAction.TASK_ASSIGNED.value,
+            details={"assignee_id": str(assignee.id), "title": task.title},
+        )
+        return (assignee.email, assignee.full_name, org.name)
+
     async def create_task(
         self,
         *,
@@ -83,7 +138,7 @@ class TaskService:
         payload: TaskCreate,
     ) -> Task:
         """Create a task inside an active project."""
-        await self._require_active_project(org_id, project_id, allow_archived=False)
+        project = await self._require_active_project(org_id, project_id, allow_archived=False)
         await self._validate_assignee(org_id, payload.assignee_id)
 
         task = await self.tasks.create(
@@ -96,7 +151,36 @@ class TaskService:
             assignee_id=payload.assignee_id,
             created_by=actor_id,
         )
+        await self.activities.create(
+            org_id=org_id,
+            project_id=project.id,
+            task_id=task.id,
+            actor_id=actor_id,
+            action=ActivityAction.TASK_CREATED.value,
+            details={"title": task.title, "priority": task.priority.value},
+        )
+
+        email_target: tuple[str, str, str] | None = None
+        if payload.assignee_id is not None:
+            email_target = await self._record_assignment_notification(
+                org_id=org_id,
+                project=project,
+                task=task,
+                assignee_id=payload.assignee_id,
+                actor_id=actor_id,
+            )
+
         await self.session.commit()
+
+        if email_target is not None:
+            to_email, assignee_name, org_name = email_target
+            self.email_dispatcher.send_task_assigned_email(
+                to_email=to_email,
+                assignee_name=assignee_name,
+                task_title=task.title,
+                project_name=project.name,
+                organization_name=org_name,
+            )
         return task
 
     async def list_tasks(
@@ -137,12 +221,16 @@ class TaskService:
         org_id: uuid.UUID,
         task_id: uuid.UUID,
         payload: TaskUpdate,
+        actor_id: uuid.UUID | None = None,
     ) -> Task:
         """Update task fields, validating assignee and workflow transitions."""
         task = await self.get_task(org_id, task_id)
-        await self._require_active_project(org_id, task.project_id, allow_archived=False)
+        project = await self._require_active_project(org_id, task.project_id, allow_archived=False)
 
         fields = payload.model_fields_set
+        previous_assignee = task.assignee_id
+        previous_status = task.status
+
         if "assignee_id" in fields:
             await self._validate_assignee(org_id, payload.assignee_id)
             task.assignee_id = payload.assignee_id
@@ -160,8 +248,56 @@ class TaskService:
             task.reminder_sent_at = None
 
         await self.session.flush()
+
+        if task.status != previous_status:
+            await self.activities.create(
+                org_id=org_id,
+                project_id=task.project_id,
+                task_id=task.id,
+                actor_id=actor_id,
+                action=ActivityAction.TASK_STATUS_CHANGED.value,
+                details={
+                    "from": previous_status.value,
+                    "to": task.status.value,
+                    "title": task.title,
+                },
+            )
+        else:
+            await self.activities.create(
+                org_id=org_id,
+                project_id=task.project_id,
+                task_id=task.id,
+                actor_id=actor_id,
+                action=ActivityAction.TASK_UPDATED.value,
+                details={"title": task.title},
+            )
+
+        email_target: tuple[str, str, str] | None = None
+        if (
+            "assignee_id" in fields
+            and task.assignee_id is not None
+            and task.assignee_id != previous_assignee
+        ):
+            email_target = await self._record_assignment_notification(
+                org_id=org_id,
+                project=project,
+                task=task,
+                assignee_id=task.assignee_id,
+                actor_id=actor_id,
+            )
+
         await self.session.refresh(task)
         await self.session.commit()
+
+        if email_target is not None:
+            to_email, assignee_name, org_name = email_target
+            self.email_dispatcher.send_task_assigned_email(
+                to_email=to_email,
+                assignee_name=assignee_name,
+                task_title=task.title,
+                project_name=project.name,
+                organization_name=org_name,
+            )
         return task
 
     async def transition_status(
@@ -170,23 +306,51 @@ class TaskService:
         org_id: uuid.UUID,
         task_id: uuid.UUID,
         target_status: TaskStatus,
+        actor_id: uuid.UUID | None = None,
     ) -> Task:
         """Move a task to the next allowed workflow status."""
         task = await self.get_task(org_id, task_id)
         await self._require_active_project(org_id, task.project_id, allow_archived=False)
-        self._validate_status_transition(task.status, target_status)
+        previous_status = task.status
+        self._validate_status_transition(previous_status, target_status)
 
         task.status = target_status
+        await self.activities.create(
+            org_id=org_id,
+            project_id=task.project_id,
+            task_id=task.id,
+            actor_id=actor_id,
+            action=ActivityAction.TASK_STATUS_CHANGED.value,
+            details={
+                "from": previous_status.value,
+                "to": target_status.value,
+                "title": task.title,
+            },
+        )
         await self.session.flush()
         await self.session.refresh(task)
         await self.session.commit()
         return task
 
-    async def delete_task(self, org_id: uuid.UUID, task_id: uuid.UUID) -> None:
+    async def delete_task(
+        self,
+        org_id: uuid.UUID,
+        task_id: uuid.UUID,
+        *,
+        actor_id: uuid.UUID | None = None,
+    ) -> None:
         """Soft-delete a task."""
         task = await self.get_task(org_id, task_id)
         await self._require_active_project(org_id, task.project_id, allow_archived=False)
         await self.tasks.soft_delete(task, utc_now())
+        await self.activities.create(
+            org_id=org_id,
+            project_id=task.project_id,
+            task_id=task.id,
+            actor_id=actor_id,
+            action=ActivityAction.TASK_DELETED.value,
+            details={"title": task.title},
+        )
         await self.session.commit()
 
     async def add_comment(
@@ -205,6 +369,14 @@ class TaskService:
             task_id=task.id,
             author_id=author_id,
             body=payload.body,
+        )
+        await self.activities.create(
+            org_id=org_id,
+            project_id=task.project_id,
+            task_id=task.id,
+            actor_id=author_id,
+            action=ActivityAction.COMMENT_ADDED.value,
+            details={"comment_id": str(comment.id)},
         )
         await self.session.commit()
         return comment

@@ -15,9 +15,10 @@ from app.core.exceptions import (
     NotFoundError,
 )
 from app.core.security import ensure_utc, generate_opaque_token, hash_token, utc_now
-from app.models.enums import InvitationStatus, Role
+from app.models.enums import ActivityAction, InvitationStatus, Role
 from app.models.organization import Invitation, Membership
 from app.models.user import User
+from app.repositories.activity_repository import ActivityRepository
 from app.repositories.organization_repository import (
     InvitationRepository,
     MembershipRepository,
@@ -54,6 +55,7 @@ class OrganizationService:
         self.memberships = MembershipRepository(session)
         self.invitations = InvitationRepository(session)
         self.users = UserRepository(session)
+        self.activities = ActivityRepository(session)
         self.email_dispatcher: EmailDispatcher = email_dispatcher or LoggingEmailDispatcher()
 
     async def create_organization(
@@ -73,6 +75,12 @@ class OrganizationService:
 
         org = await self.orgs.create(name=payload.name, slug=slug, created_by=user.id)
         await self.memberships.create(org_id=org.id, user_id=user.id, role=Role.OWNER)
+        await self.activities.create(
+            org_id=org.id,
+            actor_id=user.id,
+            action=ActivityAction.ORGANIZATION_CREATED.value,
+            details={"name": org.name, "slug": org.slug},
+        )
         await self.session.commit()
 
         return OrganizationResponse(
@@ -179,6 +187,12 @@ class OrganizationService:
 
         updated = await self.memberships.update_role(target, new_role)
         user = await self.users.get_by_id(target_user_id)
+        await self.activities.create(
+            org_id=org_id,
+            actor_id=actor_membership.user_id,
+            action=ActivityAction.MEMBER_ROLE_UPDATED.value,
+            details={"target_user_id": str(target_user_id), "role": new_role.value},
+        )
         await self.session.commit()
         if user is None:
             raise NotFoundError("User not found", code="user_not_found")
@@ -216,6 +230,12 @@ class OrganizationService:
                 )
 
         await self.memberships.delete(target)
+        await self.activities.create(
+            org_id=org_id,
+            actor_id=actor_membership.user_id,
+            action=ActivityAction.MEMBER_REMOVED.value,
+            details={"target_user_id": str(target_user_id)},
+        )
         await self.session.commit()
 
     async def leave_organization(self, membership: Membership) -> None:
@@ -228,6 +248,12 @@ class OrganizationService:
                     code="last_owner_protected",
                 )
         await self.memberships.delete(membership)
+        await self.activities.create(
+            org_id=membership.organization_id,
+            actor_id=membership.user_id,
+            action=ActivityAction.MEMBER_LEFT.value,
+            details={"user_id": str(membership.user_id)},
+        )
         await self.session.commit()
 
     async def invite_member(
@@ -276,6 +302,12 @@ class OrganizationService:
             token_hash=hash_token(raw_token),
             invited_by=inviter.id,
             expires_at=expires_at,
+        )
+        await self.activities.create(
+            org_id=org_id,
+            actor_id=inviter.id,
+            action=ActivityAction.MEMBER_INVITED.value,
+            details={"email": normalized_email, "role": payload.role.value},
         )
         await self.session.commit()
 
@@ -346,6 +378,12 @@ class OrganizationService:
             role=invitation.role,
         )
         await self.invitations.mark_accepted(invitation, now)
+        await self.activities.create(
+            org_id=invitation.organization_id,
+            actor_id=user.id,
+            action=ActivityAction.MEMBER_ADDED.value,
+            details={"user_id": str(user.id), "role": invitation.role.value},
+        )
         await self.session.commit()
 
         return MemberResponse(

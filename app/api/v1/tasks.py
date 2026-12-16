@@ -130,10 +130,15 @@ async def update_task(
     org_id: uuid.UUID,
     task_id: uuid.UUID,
     payload: TaskUpdate,
-    _membership: Membership = Depends(require_role(Role.MEMBER)),
+    membership: Membership = Depends(require_role(Role.MEMBER)),
     task_service: TaskService = Depends(get_task_service),
 ) -> TaskResponse:
-    task = await task_service.update_task(org_id=org_id, task_id=task_id, payload=payload)
+    task = await task_service.update_task(
+        org_id=org_id,
+        task_id=task_id,
+        payload=payload,
+        actor_id=membership.user_id,
+    )
     return TaskResponse.model_validate(task)
 
 
@@ -147,13 +152,14 @@ async def transition_task_status(
     org_id: uuid.UUID,
     task_id: uuid.UUID,
     payload: TaskStatusUpdate,
-    _membership: Membership = Depends(require_role(Role.MEMBER)),
+    membership: Membership = Depends(require_role(Role.MEMBER)),
     task_service: TaskService = Depends(get_task_service),
 ) -> TaskResponse:
     task = await task_service.transition_status(
         org_id=org_id,
         task_id=task_id,
         target_status=payload.status,
+        actor_id=membership.user_id,
     )
     return TaskResponse.model_validate(task)
 
@@ -166,10 +172,10 @@ async def transition_task_status(
 async def delete_task(
     org_id: uuid.UUID,
     task_id: uuid.UUID,
-    _membership: Membership = Depends(require_role(Role.ADMIN)),
+    membership: Membership = Depends(require_role(Role.ADMIN)),
     task_service: TaskService = Depends(get_task_service),
 ) -> Response:
-    await task_service.delete_task(org_id, task_id)
+    await task_service.delete_task(org_id, task_id, actor_id=membership.user_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
