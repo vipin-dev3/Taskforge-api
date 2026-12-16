@@ -2,7 +2,7 @@
 
 from fastapi import APIRouter, Depends, status
 
-from app.api.deps import get_auth_service, get_current_user
+from app.api.deps import get_auth_service, get_current_user, rate_limit_auth
 from app.models.user import User
 from app.schemas.auth import (
     ForgotPasswordRequest,
@@ -26,6 +26,7 @@ router = APIRouter(prefix="/auth", tags=["Auth"])
     "/register",
     response_model=RegisterResponse,
     status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(rate_limit_auth("register"))],
     summary="Register a new user account",
     description=(
         "Creates a user account, hashes password with Argon2id, and sends a verification email."
@@ -46,6 +47,7 @@ async def register(
     "/login",
     response_model=TokenResponse,
     status_code=status.HTTP_200_OK,
+    dependencies=[Depends(rate_limit_auth("login"))],
     summary="Log in with email and password",
     description=(
         "Authenticates credentials and returns a JWT access token and opaque refresh token."
@@ -62,6 +64,7 @@ async def login(
     "/refresh",
     response_model=TokenResponse,
     status_code=status.HTTP_200_OK,
+    dependencies=[Depends(rate_limit_auth("refresh"))],
     summary="Refresh access token",
     description="Rotates a valid refresh token and returns a fresh access/refresh token pair.",
 )
@@ -106,6 +109,7 @@ async def verify_email(
     "/forgot-password",
     response_model=MessageResponse,
     status_code=status.HTTP_200_OK,
+    dependencies=[Depends(rate_limit_auth("forgot_password"))],
     summary="Request password reset",
     description="Sends a password reset email if an active account exists for the email address.",
 )
@@ -123,6 +127,7 @@ async def forgot_password(
     "/reset-password",
     response_model=MessageResponse,
     status_code=status.HTTP_200_OK,
+    dependencies=[Depends(rate_limit_auth("reset_password"))],
     summary="Reset password",
     description="Sets a new password using a valid reset token and revokes active refresh tokens.",
 )

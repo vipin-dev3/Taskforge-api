@@ -5,6 +5,7 @@ import uuid
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import BadRequestError, NotFoundError
+from app.core.redis import CacheService
 from app.core.security import utc_now
 from app.models.enums import ActivityAction
 from app.models.project import Project
@@ -17,10 +18,11 @@ from app.schemas.project import ProjectCreate, ProjectResponse, ProjectUpdate
 class ProjectService:
     """Manages project CRUD, archiving/restoring, and soft deletion."""
 
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(self, session: AsyncSession, cache: CacheService | None = None) -> None:
         self.session = session
         self.projects = ProjectRepository(session)
         self.activities = ActivityRepository(session)
+        self.cache = cache
 
     async def create_project(
         self,
@@ -44,6 +46,8 @@ class ProjectService:
             details={"name": project.name},
         )
         await self.session.commit()
+        if self.cache is not None:
+            await self.cache.invalidate_org(org_id)
         return project
 
     async def list_projects(
@@ -55,18 +59,34 @@ class ProjectService:
         page_size: int = 20,
     ) -> PaginatedResponse[ProjectResponse]:
         """List projects belonging to the organization."""
+        cache_key: str | None = None
+        if self.cache is not None:
+            cache_key = await self.cache.build_org_key(
+                org_id,
+                "projects",
+                include_archived=include_archived,
+                page=page,
+                page_size=page_size,
+            )
+            cached = await self.cache.get_json(cache_key)
+            if cached is not None:
+                return PaginatedResponse[ProjectResponse].model_validate(cached)
+
         items, total = await self.projects.list_for_org(
             org_id,
             include_archived=include_archived,
             page=page,
             page_size=page_size,
         )
-        return PaginatedResponse.create(
+        result = PaginatedResponse.create(
             items=[ProjectResponse.model_validate(item) for item in items],
             total=total,
             page=page,
             page_size=page_size,
         )
+        if self.cache is not None and cache_key is not None:
+            await self.cache.set_json(cache_key, result.model_dump(mode="json"))
+        return result
 
     async def get_project(self, org_id: uuid.UUID, project_id: uuid.UUID) -> Project:
         """Fetch an active project scoped to the organization."""
@@ -99,6 +119,8 @@ class ProjectService:
             details={"name": updated.name},
         )
         await self.session.commit()
+        if self.cache is not None:
+            await self.cache.invalidate_org(org_id)
         return updated
 
     async def archive_project(
@@ -123,6 +145,8 @@ class ProjectService:
             details={"name": archived.name},
         )
         await self.session.commit()
+        if self.cache is not None:
+            await self.cache.invalidate_org(org_id)
         return archived
 
     async def restore_project(
@@ -147,6 +171,8 @@ class ProjectService:
             details={"name": restored.name},
         )
         await self.session.commit()
+        if self.cache is not None:
+            await self.cache.invalidate_org(org_id)
         return restored
 
     async def delete_project(
@@ -167,3 +193,5 @@ class ProjectService:
             details={"name": project.name},
         )
         await self.session.commit()
+        if self.cache is not None:
+            await self.cache.invalidate_org(org_id)

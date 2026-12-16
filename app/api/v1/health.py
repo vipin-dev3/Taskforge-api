@@ -7,8 +7,10 @@ from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.deps import get_redis
 from app.core.config import Settings, get_settings
 from app.core.exceptions import ServiceUnavailableError
+from app.core.redis import AsyncRedisLike
 from app.db.session import get_db
 
 router = APIRouter(tags=["Health"])
@@ -54,17 +56,34 @@ async def health_check(
     response_model=ReadinessResponse,
     status_code=status.HTTP_200_OK,
     summary="Readiness check",
-    description="Verifies connectivity to PostgreSQL (and Redis in later phases).",
+    description="Verifies connectivity to PostgreSQL and Redis.",
 )
 async def readiness_check(
     db: AsyncSession = Depends(get_db),
+    redis: AsyncRedisLike = Depends(get_redis),
 ) -> ReadinessResponse:
-    """Verify backing database connectivity before serving traffic."""
+    """Verify backing PostgreSQL and Redis connectivity before serving traffic."""
+    checks: dict[str, str] = {}
+    failed = False
+
     try:
         await db.execute(text("SELECT 1"))
+        checks["database"] = "ok"
     except Exception as exc:
+        checks["database"] = f"error: {exc}"
+        failed = True
+
+    try:
+        await redis.ping()
+        checks["redis"] = "ok"
+    except Exception as exc:
+        checks["redis"] = f"error: {exc}"
+        failed = True
+
+    if failed:
         raise ServiceUnavailableError(
-            "Database readiness check failed",
-            details={"database": str(exc)},
-        ) from exc
-    return ReadinessResponse(status="ready", checks={"database": "ok"})
+            "Service readiness check failed",
+            details=checks,
+        )
+
+    return ReadinessResponse(status="ready", checks=checks)

@@ -159,6 +159,45 @@ def auth_headers(user: User, settings: Settings) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
+@dataclass
+class FakeAsyncRedis:
+    """In-memory async Redis test double supporting cache, rate limiting, and ping."""
+
+    store: dict[str, str] = field(default_factory=dict)
+    ttls: dict[str, int] = field(default_factory=dict)
+    fail_ping: bool = False
+
+    async def get(self, name: str) -> str | None:
+        return self.store.get(name)
+
+    async def set(self, name: str, value: str, ex: int | None = None) -> bool:
+        self.store[name] = value
+        if ex is not None:
+            self.ttls[name] = ex
+        return True
+
+    async def incr(self, name: str) -> int:
+        current = int(self.store.get(name, "0"))
+        current += 1
+        self.store[name] = str(current)
+        return current
+
+    async def expire(self, name: str, time: int) -> bool:
+        self.ttls[name] = time
+        return True
+
+    async def ttl(self, name: str) -> int:
+        return self.ttls.get(name, -1)
+
+    async def ping(self) -> bool:
+        if self.fail_ping:
+            raise ConnectionError("Redis unavailable")
+        return True
+
+    async def aclose(self) -> None:
+        return None
+
+
 async def create_project(
     session: AsyncSession,
     *,

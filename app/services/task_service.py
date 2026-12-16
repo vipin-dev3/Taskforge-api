@@ -10,6 +10,7 @@ from app.core.exceptions import (
     NotFoundError,
     ValidationAppError,
 )
+from app.core.redis import CacheService
 from app.core.security import utc_now
 from app.models.enums import (
     ALLOWED_TASK_TRANSITIONS,
@@ -48,6 +49,7 @@ class TaskService:
         self,
         session: AsyncSession,
         email_dispatcher: EmailDispatcher | None = None,
+        cache: CacheService | None = None,
     ) -> None:
         self.session = session
         self.projects = ProjectRepository(session)
@@ -59,6 +61,7 @@ class TaskService:
         self.activities = ActivityRepository(session)
         self.notifications = NotificationRepository(session)
         self.email_dispatcher: EmailDispatcher = email_dispatcher or LoggingEmailDispatcher()
+        self.cache = cache
 
     async def _require_active_project(
         self, org_id: uuid.UUID, project_id: uuid.UUID, *, allow_archived: bool = False
@@ -171,6 +174,8 @@ class TaskService:
             )
 
         await self.session.commit()
+        if self.cache is not None:
+            await self.cache.invalidate_org(org_id)
 
         if email_target is not None:
             to_email, assignee_name, org_name = email_target
@@ -194,13 +199,28 @@ class TaskService:
         if project_id is not None:
             await self._require_active_project(org_id, project_id, allow_archived=True)
 
+        cache_key: str | None = None
+        if self.cache is not None:
+            cache_key = await self.cache.build_org_key(
+                org_id,
+                "tasks",
+                project_id=str(project_id) if project_id else "all",
+                params=params.model_dump(mode="json"),
+            )
+            cached = await self.cache.get_json(cache_key)
+            if cached is not None:
+                return PaginatedResponse[TaskResponse].model_validate(cached)
+
         items, total = await self.tasks.list_tasks(org_id, params, project_id=project_id)
-        return PaginatedResponse.create(
+        result = PaginatedResponse.create(
             items=[TaskResponse.model_validate(task) for task in items],
             total=total,
             page=params.page,
             page_size=params.page_size,
         )
+        if self.cache is not None and cache_key is not None:
+            await self.cache.set_json(cache_key, result.model_dump(mode="json"))
+        return result
 
     async def get_task(
         self,
@@ -288,6 +308,8 @@ class TaskService:
 
         await self.session.refresh(task)
         await self.session.commit()
+        if self.cache is not None:
+            await self.cache.invalidate_org(org_id)
 
         if email_target is not None:
             to_email, assignee_name, org_name = email_target
@@ -330,6 +352,8 @@ class TaskService:
         await self.session.flush()
         await self.session.refresh(task)
         await self.session.commit()
+        if self.cache is not None:
+            await self.cache.invalidate_org(org_id)
         return task
 
     async def delete_task(
@@ -352,6 +376,8 @@ class TaskService:
             details={"title": task.title},
         )
         await self.session.commit()
+        if self.cache is not None:
+            await self.cache.invalidate_org(org_id)
 
     async def add_comment(
         self,

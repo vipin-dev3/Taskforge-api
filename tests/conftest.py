@@ -13,13 +13,13 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.pool import StaticPool
 
-from app.api.deps import get_email_dispatcher
+from app.api.deps import get_email_dispatcher, get_redis
 from app.core.config import Settings, get_settings
 from app.db.base import Base
 from app.db.session import get_db
 from app.main import create_app
 from app.models import *  # noqa: F401, F403
-from tests.factories import FakeEmailDispatcher
+from tests.factories import FakeAsyncRedis, FakeEmailDispatcher
 
 
 def _build_test_settings() -> Settings:
@@ -85,13 +85,21 @@ def fake_email_dispatcher() -> FakeEmailDispatcher:
 
 
 @pytest.fixture
+def fake_redis() -> FakeAsyncRedis:
+    """Provide an isolated in-memory async Redis fake per test."""
+    return FakeAsyncRedis()
+
+
+@pytest.fixture
 async def client(
     test_settings: Settings,
     db_session: AsyncSession,
     fake_email_dispatcher: FakeEmailDispatcher,
+    fake_redis: FakeAsyncRedis,
 ) -> AsyncGenerator[AsyncClient, None]:
     """Provide an HTTPX AsyncClient wired to the FastAPI app with test DB override."""
     app = create_app(settings=test_settings)
+    app.state.redis = fake_redis
 
     async def _override_get_db() -> AsyncGenerator[AsyncSession, None]:
         yield db_session
@@ -99,6 +107,7 @@ async def client(
     app.dependency_overrides[get_db] = _override_get_db
     app.dependency_overrides[get_settings] = lambda: test_settings
     app.dependency_overrides[get_email_dispatcher] = lambda: fake_email_dispatcher
+    app.dependency_overrides[get_redis] = lambda: fake_redis
 
     async with AsyncClient(
         transport=ASGITransport(app=app),

@@ -3,12 +3,14 @@
 import uuid
 from collections.abc import Awaitable, Callable
 
-from fastapi import Depends
+from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
 from app.core.exceptions import ForbiddenError, NotFoundError, UnauthorizedError
+from app.core.rate_limit import RateLimiter
+from app.core.redis import AsyncRedisLike, CacheService, create_redis_client
 from app.core.security import decode_access_token
 from app.db.session import get_db
 from app.models.enums import ROLE_HIERARCHY, Role
@@ -25,6 +27,46 @@ from app.services.project_service import ProjectService
 from app.services.task_service import TaskService
 
 bearer_scheme = HTTPBearer(auto_error=False)
+
+
+def get_redis(
+    request: Request,
+    settings: Settings = Depends(get_settings),
+) -> AsyncRedisLike:
+    """Return the app-scoped async Redis client (initializing if needed)."""
+    redis_client: AsyncRedisLike | None = getattr(request.app.state, "redis", None)
+    if redis_client is None:
+        new_client = create_redis_client(settings)
+        request.app.state.redis = new_client
+        return new_client
+    return redis_client
+
+
+def get_cache_service(
+    redis: AsyncRedisLike = Depends(get_redis),
+    settings: Settings = Depends(get_settings),
+) -> CacheService:
+    """Provide CacheService backed by Redis."""
+    return CacheService(redis=redis, ttl_seconds=settings.CACHE_TTL_SECONDS)
+
+
+def rate_limit_auth(endpoint: str) -> Callable[..., Awaitable[None]]:
+    """FastAPI dependency factory enforcing Redis rate limits on auth endpoints."""
+
+    async def _rate_limiter_dep(
+        request: Request,
+        redis: AsyncRedisLike = Depends(get_redis),
+        settings: Settings = Depends(get_settings),
+    ) -> None:
+        client_ip = request.client.host if request.client else "unknown"
+        limiter = RateLimiter(
+            redis,
+            max_requests=settings.RATE_LIMIT_AUTH_REQUESTS,
+            window_seconds=settings.RATE_LIMIT_AUTH_WINDOW_SECONDS,
+        )
+        await limiter.check(f"rl:auth:{endpoint}:{client_ip}")
+
+    return _rate_limiter_dep
 
 
 def get_email_dispatcher() -> EmailDispatcher:
@@ -80,17 +122,21 @@ def get_organization_service(
     return OrganizationService(session=db, settings=settings, email_dispatcher=email_dispatcher)
 
 
-def get_project_service(db: AsyncSession = Depends(get_db)) -> ProjectService:
-    """Provide ProjectService wired with DB session."""
-    return ProjectService(session=db)
+def get_project_service(
+    db: AsyncSession = Depends(get_db),
+    cache: CacheService = Depends(get_cache_service),
+) -> ProjectService:
+    """Provide ProjectService wired with DB session and Redis cache."""
+    return ProjectService(session=db, cache=cache)
 
 
 def get_task_service(
     db: AsyncSession = Depends(get_db),
     email_dispatcher: EmailDispatcher = Depends(get_email_dispatcher),
+    cache: CacheService = Depends(get_cache_service),
 ) -> TaskService:
-    """Provide TaskService wired with DB session and email dispatcher."""
-    return TaskService(session=db, email_dispatcher=email_dispatcher)
+    """Provide TaskService wired with DB session, email dispatcher, and cache."""
+    return TaskService(session=db, email_dispatcher=email_dispatcher, cache=cache)
 
 
 def get_activity_service(db: AsyncSession = Depends(get_db)) -> ActivityService:
