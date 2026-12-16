@@ -13,11 +13,13 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.pool import StaticPool
 
+from app.api.deps import get_email_dispatcher
 from app.core.config import Settings, get_settings
 from app.db.base import Base
 from app.db.session import get_db
 from app.main import create_app
 from app.models import *  # noqa: F401, F403
+from tests.factories import FakeEmailDispatcher
 
 
 def _build_test_settings() -> Settings:
@@ -77,9 +79,16 @@ async def db_session(db_engine: AsyncEngine) -> AsyncGenerator[AsyncSession, Non
 
 
 @pytest.fixture
+def fake_email_dispatcher() -> FakeEmailDispatcher:
+    """Provide an in-memory email dispatcher spy per test."""
+    return FakeEmailDispatcher()
+
+
+@pytest.fixture
 async def client(
     test_settings: Settings,
     db_session: AsyncSession,
+    fake_email_dispatcher: FakeEmailDispatcher,
 ) -> AsyncGenerator[AsyncClient, None]:
     """Provide an HTTPX AsyncClient wired to the FastAPI app with test DB override."""
     app = create_app(settings=test_settings)
@@ -89,6 +98,7 @@ async def client(
 
     app.dependency_overrides[get_db] = _override_get_db
     app.dependency_overrides[get_settings] = lambda: test_settings
+    app.dependency_overrides[get_email_dispatcher] = lambda: fake_email_dispatcher
 
     async with AsyncClient(
         transport=ASGITransport(app=app),
