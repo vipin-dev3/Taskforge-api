@@ -253,7 +253,7 @@ All configuration is typed via `pydantic-settings` in [`app/core/config.py`](app
 | `pwdlib[argon2]` | `0.4.2` | Memory-hard Argon2id password hashing resistant to GPU cracking |
 | `pyjwt` | `2.15.1` | Actively maintained, lightweight JWT encoding/decoding |
 | `structlog` | `25.5.0` | Structured JSON logs with automatic `request_id` context binding |
-| `pytest` / `httpx` | `8.4.2` / `0.29.0` | Async ASGI integration testing and coverage reporting (`87.68%` total coverage) |
+| `pytest` / `httpx` | `9.2.0` / `0.29.0` | Async ASGI integration testing and coverage reporting (`87.68%` total coverage) |
 | `ruff` / `mypy` | `0.17.7` / `1.20.2` | Fast linting/formatting and strict static type checking |
 
 ---

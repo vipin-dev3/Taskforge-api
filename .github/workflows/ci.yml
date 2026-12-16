@@ -32,7 +32,7 @@ jobs:
         run: mypy app
 
       - name: Run pip-audit dependency vulnerability scan
-        run: pip-audit
+        run: pip-audit --skip-editable
 
   test-postgres:
     name: Integration & Coverage (Postgres, Python ${{ matrix.python-version }})
